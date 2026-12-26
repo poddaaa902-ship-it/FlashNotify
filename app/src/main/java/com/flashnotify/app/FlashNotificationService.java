@@ -123,7 +123,9 @@ public class FlashNotificationService extends NotificationListenerService {
 
     @Override
     public void onDestroy() {
-        FlashController.stopAndTurnOff(getApplicationContext());
+        // Waits briefly so the OFF command really reaches the camera service before the
+        // process can be killed (this was a real cause of a flash left burning).
+        FlashController.shutdownBlocking(getApplicationContext(), 400L);
         super.onDestroy();
     }
 
