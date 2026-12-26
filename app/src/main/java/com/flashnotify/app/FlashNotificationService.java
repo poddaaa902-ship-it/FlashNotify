@@ -159,7 +159,7 @@ public class FlashNotificationService extends NotificationListenerService {
                     : new Notification.Builder(this);
 
             Notification notification = builder
-                    .setContentTitle("فلاش الإشعارات شغال")
+                    .setContentTitle(getString(R.string.app_name) + " شغال")
                     .setContentText("التطبيق شغال في الخلفية عشان يطفي الفلاش صح")
                     .setSmallIcon(R.drawable.ic_flash_bolt)
                     .setOngoing(true)
