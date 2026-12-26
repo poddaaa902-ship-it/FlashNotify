@@ -1,9 +1,14 @@
 package com.flashnotify.app;
 
 import android.app.Notification;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.media.AudioManager;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -17,6 +22,9 @@ import android.util.Log;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Listens for notifications across ALL apps on the device and triggers a double flash blink.
@@ -26,6 +34,28 @@ public class FlashNotificationService extends NotificationListenerService {
     private static volatile long lastBlinkElapsedMs = 0L;
     private static final SimpleDateFormat TIME_FORMAT =
             new SimpleDateFormat("hh:mm a", new Locale("ar"));
+
+    /** Keeps the process alive so a killed listener cannot leave the torch without an owner. */
+    private static final int FOREGROUND_ID = 4301;
+    private static final String FOREGROUND_CHANNEL = "flashnotify_background";
+
+    /**
+     * Rebind retries run here rather than on a Handler: a service that is being torn down can
+     * lose its main-thread callbacks, and an immediate rebind right after a disconnect is
+     * usually ignored by the system.
+     */
+    /**
+     * Dynamic (not manifest) on purpose: RINGER_MODE_CHANGED is an implicit broadcast that a
+     * manifest receiver stops getting while the app is in the background on Android 8+.
+     */
+    private BroadcastReceiver ringerModeReceiver = null;
+
+    private static final ScheduledExecutorService REBIND_EXECUTOR =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "FlashRebind");
+                t.setDaemon(true);
+                return t;
+            });
 
     public static void requestRebindIfPossible(Context context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -38,17 +68,108 @@ public class FlashNotificationService extends NotificationListenerService {
     }
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        registerRingerModeReceiver();
+    }
+
+    @Override
     public void onListenerConnected() {
         super.onListenerConnected();
         FlashController.init(getApplicationContext());
+        startForegroundSafely();
+        registerRingerModeReceiver();
         Log.d(TAG, "Notification listener connected");
+    }
+
+    private void registerRingerModeReceiver() {
+        if (ringerModeReceiver != null) return;
+        try {
+            ringerModeReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null) return;
+                    if (!AudioManager.RINGER_MODE_CHANGED_ACTION.equals(intent.getAction())) return;
+                    FlashController.onRingerModeChanged(context.getApplicationContext());
+                }
+            };
+            IntentFilter filter = new IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(ringerModeReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(ringerModeReceiver, filter);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not register the ringer mode receiver", t);
+            ringerModeReceiver = null;
+        }
+    }
+
+    private void unregisterRingerModeReceiver() {
+        if (ringerModeReceiver == null) return;
+        try {
+            unregisterReceiver(ringerModeReceiver);
+        } catch (Throwable ignored) {
+            // already gone
+        }
+        ringerModeReceiver = null;
     }
 
     @Override
     public void onListenerDisconnected() {
         super.onListenerDisconnected();
         FlashController.stopAndTurnOff(getApplicationContext());
-        requestRebindIfPossible(getApplicationContext());
+
+        final Context appContext = getApplicationContext();
+        try {
+            REBIND_EXECUTOR.schedule(() -> {
+                try {
+                    requestRebindIfPossible(appContext);
+                } catch (Exception e) {
+                    Log.w(TAG, "Delayed rebind failed", e);
+                }
+            }, 3L, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            Log.w(TAG, "Could not schedule rebind", e);
+            requestRebindIfPossible(appContext);
+        }
+    }
+
+    /**
+     * Promotes the listener to a foreground service so aggressive battery managers cannot
+     * kill the process while the torch is ours. Best effort: if the platform refuses, the
+     * listener keeps working exactly as before.
+     */
+    private void startForegroundSafely() {
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel channel = new NotificationChannel(
+                        FOREGROUND_CHANNEL,
+                        "خدمة الفلاش",
+                        NotificationManager.IMPORTANCE_MIN
+                );
+                channel.setShowBadge(false);
+                channel.setDescription("تبقى شغالة عشان الفلاش يطفي صح");
+                nm.createNotificationChannel(channel);
+            }
+
+            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(this, FOREGROUND_CHANNEL)
+                    : new Notification.Builder(this);
+
+            Notification notification = builder
+                    .setContentTitle("فلاش الإشعارات شغال")
+                    .setContentText("التطبيق شغال في الخلفية عشان يطفي الفلاش صح")
+                    .setSmallIcon(R.drawable.ic_flash_bolt)
+                    .setOngoing(true)
+                    .setPriority(Notification.PRIORITY_MIN)
+                    .build();
+
+            startForeground(FOREGROUND_ID, notification);
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not run as a foreground service", t);
+        }
     }
 
     @Override
@@ -123,6 +244,7 @@ public class FlashNotificationService extends NotificationListenerService {
 
     @Override
     public void onDestroy() {
+        unregisterRingerModeReceiver();
         // Waits briefly so the OFF command really reaches the camera service before the
         // process can be killed (this was a real cause of a flash left burning).
         FlashController.shutdownBlocking(getApplicationContext(), 400L);
