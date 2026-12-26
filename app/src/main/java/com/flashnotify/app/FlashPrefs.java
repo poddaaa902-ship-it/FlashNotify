@@ -24,7 +24,7 @@ public final class FlashPrefs {
     public static final String KEY_TORCH_ON_MARK_MS = "torch_on_mark_ms";
 
     public static final int DEFAULT_BLINK_COUNT = 2;
-    public static final int DEFAULT_BLINK_DURATION_MS = 200;
+    public static final int DEFAULT_BLINK_DURATION_MS = 110;
     public static final int DEFAULT_COOLDOWN_MS = 1000;
 
     private FlashPrefs() {}
@@ -54,11 +54,11 @@ public final class FlashPrefs {
     }
 
     public static int getBlinkDurationMs(Context context) {
-        return clamp(prefs(context).getInt(KEY_BLINK_DURATION_MS, DEFAULT_BLINK_DURATION_MS), 180, 300);
+        return clamp(prefs(context).getInt(KEY_BLINK_DURATION_MS, DEFAULT_BLINK_DURATION_MS), 30, 300);
     }
 
     public static void setBlinkDurationMs(Context context, int durationMs) {
-        prefs(context).edit().putInt(KEY_BLINK_DURATION_MS, clamp(durationMs, 180, 300)).apply();
+        prefs(context).edit().putInt(KEY_BLINK_DURATION_MS, clamp(durationMs, 30, 300)).apply();
     }
 
     public static int getCooldownMs(Context context) {
