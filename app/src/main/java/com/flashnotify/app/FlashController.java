@@ -72,11 +72,13 @@ public final class FlashController {
      * silence. A HAL can report ON hundreds of milliseconds after the OFF was accepted.
      */
     private static final long ON_REPORT_GRACE_MS = 400L;
-    /** Let the HAL settle on the ON state before asking for OFF; rapid flips get dropped. */
-    private static final long SETTLE_BEFORE_OFF_MS = 30L;
-    /** A pulse shorter than this gets dropped by some torch HALs. */
-    private static final long MIN_ON_MS = 180L;
-    private static final long MIN_OFF_GAP_MS = 200L;
+    /**
+     * Kept at 0 on purpose: the user wants the original blink rhythm back, and the real fix
+     * no longer depends on slowing the pulses down.
+     */
+    private static final long SETTLE_BEFORE_OFF_MS = 0L;
+    private static final long MIN_ON_MS = 30L;
+    private static final long MIN_OFF_GAP_MS = 0L;
     private static final long OFF_RETRY_MIN_MS = 150L;
     private static final long OFF_RETRY_MAX_MS = 2000L;
     /** Accepted OFF commands in the fast phase before dropping to the slow cadence. */
@@ -293,10 +295,8 @@ public final class FlashController {
         }
 
         final int count = Math.max(1, Math.min(5, blinkCount));
-        // Pulses shorter than MIN_ON_MS are dropped by some torch HALs, which is exactly how
-        // the LED used to stay lit: the ON landed, the OFF was thrown away.
         final long onMs = Math.max(MIN_ON_MS, Math.min(300, durationMs));
-        final long offMs = Math.max(MIN_OFF_GAP_MS, onMs);
+        final long offMs = Math.max(onMs, MIN_OFF_GAP_MS);
         final int token = blinkToken.incrementAndGet();
 
         // Nothing blocking happens on the caller's thread (usually the main thread).
@@ -342,7 +342,6 @@ public final class FlashController {
                     int count = FlashPrefs.getBlinkCount(appContext);
                     int onMs = FlashPrefs.getBlinkDurationMs(appContext);
                     long burstMs = (count * (long) onMs) + (Math.max(0, count - 1) * (long) onMs);
-                    burstMs += count * SETTLE_BEFORE_OFF_MS;
 
                     if (!ringingActive.get() || ringingSessionId.get() != mySession) break;
                     triggerBlink(appContext, count, onMs, false);
@@ -447,7 +446,9 @@ public final class FlashController {
                 if (!turnTorchOn(cm, cameraId)) break;
 
                 sleepInterruptibly(onMs, token);
-                sleepInterruptibly(SETTLE_BEFORE_OFF_MS, token);
+                if (SETTLE_BEFORE_OFF_MS > 0L) {
+                    sleepInterruptibly(SETTLE_BEFORE_OFF_MS, token);
+                }
 
                 forceTorchOff(cm, "pulse-end");
 
