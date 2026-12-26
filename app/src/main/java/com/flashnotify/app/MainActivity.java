@@ -216,7 +216,7 @@ public class MainActivity extends Activity {
         });
 
         btnForceOff.setOnClickListener(v -> {
-            FlashController.stopAndTurnOff(getApplicationContext());
+            FlashController.forceOffNow(getApplicationContext());
             Toast.makeText(this, R.string.toast_forced_off, Toast.LENGTH_SHORT).show();
         });
 
