@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">فلاش الإشعارات</string>
+    <string name="app_name">Flash Alerts</string>
     <string name="app_subtitle">رعشتين فلاش لكل إشعار وتقفيل تلقائي</string>
 
     <string name="section_permissions">حالة التشغيل والأذونات</string>
