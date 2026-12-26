@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_obsidian">#0D1017</color>
+    <color name="bg_card">#161B26</color>
+    <color name="bg_card_elevated">#1E2534</color>
+    <color name="stroke_subtle">#283144</color>
+
+    <color name="amber_primary">#FFB800</color>
+    <color name="amber_bright">#FFD147</color>
+    <color name="amber_container">#332707</color>
+    <color name="on_amber">#181202</color>
+
+    <color name="text_primary">#F3F4F6</color>
+    <color name="text_secondary">#9CA3AF</color>
+    <color name="text_muted">#6B7280</color>
+
+    <color name="status_ok">#22C55E</color>
+    <color name="status_ok_bg">#123020</color>
+    <color name="status_warn">#F59E0B</color>
+    <color name="status_warn_bg">#33240B</color>
+    <color name="status_danger">#EF4444</color>
+</resources>

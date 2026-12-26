@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">فلاش الإشعارات</string>
+    <string name="app_subtitle">رعشتين فلاش لكل إشعار وتقفيل تلقائي</string>
+
+    <string name="section_permissions">حالة التشغيل والأذونات</string>
+    <string name="perm_notif_title">الوصول لإشعارات الموبايل</string>
+    <string name="perm_notif_ok">مفعّل — يشتغل على كل التطبيقات</string>
+    <string name="perm_notif_missing">مطلوب عشان يلقط الإشعارات</string>
+    <string name="btn_grant_notif">تفعيل الإذن</string>
+    <string name="btn_open_settings">الإعدادات</string>
+
+    <string name="perm_battery_title">العمل في الخلفية (البطارية)</string>
+    <string name="perm_battery_ok">مستثنى — مش هيتقفل لوحده</string>
+    <string name="perm_battery_missing">يفضّل استثناؤه عشان يفضل شغال</string>
+    <string name="btn_exempt_battery">استثناء</string>
+    <string name="perm_phone_title">إذن المكالمات الواردة</string>
+    <string name="perm_phone_ok">مفعّل — يشتغل طول ما الموبايل بيرن</string>
+    <string name="perm_phone_missing">مطلوب عشان يلقط الرنين فقط (بدون سجل المكالمات)</string>
+    <string name="restricted_hint">في أندرويد 13 وأحدث: لو الزر مقفول افتح معلومات التطبيق ← الثلاث نقط ← السماح بالإعدادات المقيدة.</string>
+
+    <string name="master_switch_title">تفعيل فلاش الإشعارات</string>
+    <string name="master_status_on">شغال الآن على كل إشعارات الموبايل</string>
+    <string name="master_status_off">متوقف مؤقتاً</string>
+    <string name="btn_test_flash">تجربة الفلاش الآن (رعشتين)</string>
+    <string name="btn_force_off">إطفاء الفلاش فوراً</string>
+
+    <string name="section_pattern">إعدادات الرعشة</string>
+    <string name="label_blink_count">عدد الرعشات</string>
+    <string name="label_blink_speed">مدة الرعشة</string>
+    <string name="label_cooldown">الفاصل بين الإشعارات</string>
+
+    <string name="section_smart">خيارات ذكية</string>
+    <string name="opt_call_flash_title">فلاش عند رنين المكالمات</string>
+    <string name="opt_call_flash_desc">يرمش طول ما الموبايل بيرن ويقف فوراً لما ترد أو المكالمة تقفل</string>
+    <string name="opt_ignore_ongoing_title">تجاهل الإشعارات المستمرة</string>
+    <string name="opt_ignore_ongoing_desc">زي الموسيقى والتحميل عشان الفلاش ما يفضلش يرمش</string>
+    <string name="opt_screen_off_title">الشاشة مقفولة فقط</string>
+    <string name="opt_screen_off_desc">لو مقفول، الفلاش هيشتغل في كل الأوقات</string>
+    <string name="opt_dnd_title">احترام وضع عدم الإزعاج</string>
+    <string name="opt_dnd_desc">إيقاف الفلاش مؤقتاً وقت عدم الإزعاج</string>
+
+    <string name="section_activity">آخر نشاط</string>
+    <string name="safety_note">نظام الأمان المدمج بيقفل الفلاش لوحده بعد كل إشعار أو مكالمة حتى لو الشاشة مقفولة أو حصل أي خطأ.</string>
+
+    <string name="toast_no_flash">الموبايل ده مفيهوش فلاش متاح</string>
+    <string name="toast_torch_busy">اقفل كشاف الموبايل الأول وجرب تاني</string>
+    <string name="toast_test_done">تم تشغيل رعشتين وإطفاء الفلاش تلقائياً</string>
+    <string name="toast_forced_off">تم إرسال أمر إطفاء الفلاش</string>
+    <string name="toast_battery_ok">التطبيق مستثنى بالفعل من توفير البطارية</string>
+    <string name="toast_phone_granted">تم تفعيل فلاش المكالمات الواردة</string>
+    <string name="toast_phone_denied">لازم توافق على إذن الهاتف عشان يشتغل وقت الرنين</string>
+
+    <string name="section_updates">التحديثات</string>
+    <string name="btn_check_updates">التحقق من التحديثات</string>
+    <string name="update_status_idle">يتحقق تلقائياً من GitHub عند فتح التطبيق</string>
+</resources>

@@ -1,0 +1,16 @@
+# Build outputs
+build/
+*.apk
+*.aab
+
+# Signing keys (NEVER commit keystores to Git!)
+*.keystore
+*.jks
+key.properties
+
+# Local IDE / OS files
+.idea/
+.gradle/
+local.properties
+*.iml
+.DS_Store
