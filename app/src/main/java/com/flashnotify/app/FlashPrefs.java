@@ -21,9 +21,10 @@ public final class FlashPrefs {
     public static final String KEY_LAST_APP = "last_app";
     public static final String KEY_LAST_TIME = "last_time";
     public static final String KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms";
+    public static final String KEY_TORCH_ON_MARK_MS = "torch_on_mark_ms";
 
     public static final int DEFAULT_BLINK_COUNT = 2;
-    public static final int DEFAULT_BLINK_DURATION_MS = 110;
+    public static final int DEFAULT_BLINK_DURATION_MS = 200;
     public static final int DEFAULT_COOLDOWN_MS = 1000;
 
     private FlashPrefs() {}
@@ -53,11 +54,11 @@ public final class FlashPrefs {
     }
 
     public static int getBlinkDurationMs(Context context) {
-        return clamp(prefs(context).getInt(KEY_BLINK_DURATION_MS, DEFAULT_BLINK_DURATION_MS), 60, 300);
+        return clamp(prefs(context).getInt(KEY_BLINK_DURATION_MS, DEFAULT_BLINK_DURATION_MS), 180, 300);
     }
 
     public static void setBlinkDurationMs(Context context, int durationMs) {
-        prefs(context).edit().putInt(KEY_BLINK_DURATION_MS, clamp(durationMs, 60, 300)).apply();
+        prefs(context).edit().putInt(KEY_BLINK_DURATION_MS, clamp(durationMs, 180, 300)).apply();
     }
 
     public static int getCooldownMs(Context context) {
@@ -128,6 +129,23 @@ public final class FlashPrefs {
 
     public static void setLastUpdateCheckMs(Context context, long timeMs) {
         prefs(context).edit().putLong(KEY_LAST_UPDATE_CHECK_MS, timeMs).apply();
+    }
+
+    /**
+     * Wall-clock time this app switched the LED on and has not yet seen it confirmed off.
+     * A mark left behind by a process that died mid-blink is how the next start knows to
+     * turn the torch off again.
+     */
+    public static long getTorchOnMarkMs(Context context) {
+        return prefs(context).getLong(KEY_TORCH_ON_MARK_MS, 0L);
+    }
+
+    public static void setTorchOnMarkMs(Context context, long wallClockMs) {
+        prefs(context).edit().putLong(KEY_TORCH_ON_MARK_MS, wallClockMs).apply();
+    }
+
+    public static void clearTorchOnMark(Context context) {
+        prefs(context).edit().remove(KEY_TORCH_ON_MARK_MS).apply();
     }
 
     public static void registerListener(
