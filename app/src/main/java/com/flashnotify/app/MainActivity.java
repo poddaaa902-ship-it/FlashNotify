@@ -193,7 +193,7 @@ public class MainActivity extends Activity {
         updateBlinkCountLabels(count);
 
         int speed = FlashPrefs.getBlinkDurationMs(this);
-        seekBlinkSpeed.setProgress((speed - 180) / 10);
+        seekBlinkSpeed.setProgress((speed - 30) / 10);
         updateBlinkSpeedLabel(speed);
 
         int cooldown = FlashPrefs.getCooldownMs(this);
@@ -264,7 +264,7 @@ public class MainActivity extends Activity {
         seekBlinkSpeed.setOnSeekBarChangeListener(new SimpleSeekListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                int ms = 180 + (progress * 10);
+                int ms = 30 + (progress * 10);
                 updateBlinkSpeedLabel(ms);
                 if (fromUser) {
                     FlashPrefs.setBlinkDurationMs(MainActivity.this, ms);
