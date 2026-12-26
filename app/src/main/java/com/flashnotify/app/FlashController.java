@@ -5,6 +5,7 @@ import android.content.pm.PackageManager;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
+import android.media.AudioManager;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.PowerManager;
@@ -14,38 +15,51 @@ import android.util.Log;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Thread-safe torch controller designed around ONE absolute guarantee:
- * the camera flash ALWAYS turns itself back OFF after every notification or call.
+ * Torch controller built around ONE absolute guarantee: the camera flash always turns
+ * itself back OFF after every notification or call.
  *
- * Safety layers:
- * 1. Atomic TORCH_LOCK guards sequenceId checks + setTorchMode(true/false), making it
- *    impossible for a cancelled blink to turn the LED back ON after a stop/off command.
- * 2. Timed PARTIAL_WAKE_LOCK during each blink AND final forced-off so Doze/screen-off
- *    cannot suspend the process with the LED still lit.
- * 3. try/finally force-off + automatic retries on CameraAccessException (up to 8 retries).
- * 4. Independent watchdog scheduler that verifies OFF at +expected+500ms.
- * 5. Hardware confirmation via TorchCallback: if the camera HAL still reports torch=ON
- *    after we commanded OFF, we automatically resend OFF at +350ms and +1000ms.
- * 6. Hard 60-second safety cap + live TelephonyManager state check for incoming calls.
+ * How the guarantee is enforced:
+ * 1. Torch ownership. {@link #torchOwned} is true from the moment we turn the LED on until
+ *    the camera HAL reports it OFF. While it is true a background safety thread keeps
+ *    re-sending OFF until the HAL confirms, whatever else happens.
+ * 2. Hard on-time cap. {@link #safetyTick()} runs on its OWN thread every 150ms and forces
+ *    the torch OFF if the LED has been on longer than {@link #MAX_PULSE_ON_MS}. That
+ *    survives a stalled worker, a wedged camera service or a frozen blink thread.
+ * 3. No silent give-up. A failed OFF (camera busy, HAL error) is retried with backoff for
+ *    as long as we own the torch. The old code stopped after 8 retries in ~1.1s and then
+ *    treated the still-lit LED as "the user's own flashlight", which switched the app off.
+ * 4. No main-thread blocking. Every camera call runs on {@link #engineExecutor}. The public
+ *    entry points only flip flags and post a task, so the notification listener and the
+ *    call receiver can never be blocked behind the camera service (no ANR).
+ * 5. No orphaned work. A blink carries a token; a new blink or a stop invalidates it, so a
+ *    cancelled blink cannot switch the LED back on and a queued blink cannot start after a
+ *    stop.
+ * 6. A ring loop that actually ends. {@link #isDeviceStillRinging} uses AudioManager's ring
+ *    mode, which needs no permission, so the flash stops when the call is answered or ends
+ *    even when READ_PHONE_STATE was denied.
  */
 public final class FlashController {
     private static final String TAG = "FlashController";
-    private static final int MAX_OFF_RETRIES = 8;
-    private static final long OFF_RETRY_DELAY_MS = 140L;
-    private static final long WATCHDOG_EXTRA_MS = 500L;
-    private static final long VERIFY_OFF_FIRST_MS = 350L;
-    private static final long VERIFY_OFF_SECOND_MS = 1000L;
-    private static final long SETTLE_AFTER_OFF_MS = 150L;
+
+    /** Any single continuous LED-on period longer than this is force-killed. */
+    private static final long MAX_PULSE_ON_MS = 2500L;
+    private static final long SAFETY_TICK_MS = 150L;
+    /** After commanding OFF, a late ON report inside this window is still treated as ours. */
+    private static final long OFF_GRACE_MS = 3000L;
+    /** How long we keep re-asserting OFF at the slow cadence when the HAL never confirms. */
+    private static final long OFF_REASSERT_WINDOW_MS = 60_000L;
+    private static final long OFF_RETRY_MIN_MS = 150L;
+    private static final long OFF_RETRY_MAX_MS = 2000L;
     private static final long RING_GAP_MS = 1100L;
-    private static final long MAX_RING_DURATION_MS = 60_000L;
-    private static final long EXPECT_OFF_GRACE_MS = 2500L;
+    private static final long MAX_RING_DURATION_MS = 45_000L;
 
     public enum BlinkResult {
         STARTED,
@@ -53,11 +67,8 @@ public final class FlashController {
         SKIPPED_USER_TORCH_ON
     }
 
-    /** Serializes sequence cancellation with every setTorchMode(true/false) call. */
-    private static final Object TORCH_LOCK = new Object();
-
-    private static final ExecutorService blinkExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "FlashBlinkWorker");
+    private static final ExecutorService engineExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "FlashEngine");
         t.setDaemon(true);
         return t;
     });
@@ -68,27 +79,42 @@ public final class FlashController {
         return t;
     });
 
-    private static final ScheduledExecutorService watchdogExecutor =
+    private static final ScheduledExecutorService safetyExecutor =
             Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "FlashWatchdog");
+                Thread t = new Thread(r, "FlashSafety");
                 t.setDaemon(true);
                 return t;
             });
 
-    private static final AtomicInteger activeSequenceId = new AtomicInteger(0);
-    private static final AtomicInteger ringingSessionId = new AtomicInteger(0);
-    private static final AtomicBoolean ringingActive = new AtomicBoolean(false);
-    private static final AtomicBoolean torchSetOnByUs = new AtomicBoolean(false);
+    /** We turned the LED on and have not yet seen it confirmed off. */
+    private static final AtomicBoolean torchOwned = new AtomicBoolean(false);
+    /** elapsedRealtime of the last ON we commanded; 0 when unknown. */
+    private static final AtomicLong torchOnAtElapsed = new AtomicLong(0L);
+    /** When the OFF re-assert window ends while the HAL keeps claiming ON; 0 when inactive. */
+    private static final AtomicLong offReassertUntil = new AtomicLong(0L);
+    /** elapsedRealtime of the last OFF command we sent (success or failure). */
+    private static final AtomicLong lastOffCommandAt = new AtomicLong(0L);
+    /** elapsedRealtime of the last ON command we sent. */
+    private static final AtomicLong lastOnCommandAt = new AtomicLong(0L);
+    private static final AtomicLong nextOffAttemptAt = new AtomicLong(0L);
+    private static final AtomicLong offRetryDelayMs = new AtomicLong(OFF_RETRY_MIN_MS);
+    /**
+     * Lease that serializes OFF attempts without letting a wedged binder call block them
+     * forever: if an attempt holds the lease past its expiry, another thread may try again.
+     */
+    private static final AtomicLong offLeaseUntil = new AtomicLong(0L);
+    private static final long OFF_LEASE_MS = 1500L;
+    private static final AtomicBoolean safetyStarted = new AtomicBoolean(false);
     private static final AtomicBoolean callbackRegistered = new AtomicBoolean(false);
+    private static final AtomicBoolean ringingActive = new AtomicBoolean(false);
+    private static final AtomicInteger ringingSessionId = new AtomicInteger(0);
+    private static final AtomicInteger blinkToken = new AtomicInteger(0);
 
-    private static volatile String cachedCameraId = null;
-    private static volatile boolean sequenceRunning = false;
-    private static volatile boolean externalTorchOn = false;
     private static volatile boolean hardwareTorchOn = false;
-    private static volatile long expectOffUntilElapsed = 0L;
-    private static volatile ScheduledFuture<?> pendingWatchdog = null;
-    private static volatile ScheduledFuture<?> pendingVerify1 = null;
-    private static volatile ScheduledFuture<?> pendingVerify2 = null;
+    private static volatile boolean externalTorchOn = false;
+    private static volatile boolean blinkInProgress = false;
+    private static volatile String cachedCameraId = null;
+    private static volatile CameraManager cameraManager = null;
     private static HandlerThread callbackThread = null;
 
     private FlashController() {}
@@ -99,10 +125,12 @@ public final class FlashController {
 
     public static void init(Context context) {
         Context appContext = context.getApplicationContext();
-        CameraManager cm = (CameraManager) appContext.getSystemService(Context.CAMERA_SERVICE);
-        if (cm == null) return;
-        String flashId = resolveFlashCameraId(cm);
-        if (flashId == null) return;
+        if (cameraManager == null) {
+            cameraManager = (CameraManager) appContext.getSystemService(Context.CAMERA_SERVICE);
+        }
+        if (cameraManager == null) return;
+
+        startSafetyTicker();
 
         if (callbackRegistered.compareAndSet(false, true)) {
             HandlerThread thread = new HandlerThread("TorchCallbackThread");
@@ -111,38 +139,47 @@ public final class FlashController {
             Handler handler = new Handler(thread.getLooper());
 
             try {
-                cm.registerTorchCallback(new CameraManager.TorchCallback() {
+                cameraManager.registerTorchCallback(new CameraManager.TorchCallback() {
                     @Override
                     public void onTorchModeChanged(String cameraId, boolean enabled) {
-                        if (!cameraId.equals(cachedCameraId)) return;
+                        String cached = cachedCameraId;
+                        if (cached != null && !cached.equals(cameraId)) return;
                         hardwareTorchOn = enabled;
 
                         if (!enabled) {
-                            expectOffUntilElapsed = 0L;
-                            torchSetOnByUs.set(false);
-                            if (!sequenceRunning) {
-                                externalTorchOn = false;
-                            }
+                            resetOwnership();
+                            externalTorchOn = false;
                             return;
                         }
 
-                        // Hardware reports torch=ON while we recently commanded OFF and are idle
-                        if (!sequenceRunning && !ringingActive.get()) {
-                            long now = SystemClock.elapsedRealtime();
-                            if (now < expectOffUntilElapsed && torchSetOnByUs.get()) {
-                                Log.w(TAG, "Hardware still ON after sequence ended; forcing OFF");
-                                forceTorchOffWithRetry(cm, cameraId, 0);
-                            } else {
-                                externalTorchOn = true;
+                        // The LED is on: is it ours or the user's own flashlight? It is ours only
+                        // while we are still chasing an OFF, or when this report answers an ON we
+                        // commanded and have not turned off since. A user who switches the torch
+                        // on is therefore never mistaken for us, however recent our last blink was.
+                        long now = SystemClock.elapsedRealtime();
+                        long onAt = lastOnCommandAt.get();
+                        boolean ours = torchOwned.get()
+                                || (onAt > 0L
+                                    && onAt > lastOffCommandAt.get()
+                                    && (now - onAt) < OFF_GRACE_MS);
+                        if (ours) {
+                            if (!blinkInProgress && !ringingActive.get()) {
+                                Log.w(TAG, "HAL still reports torch ON after our OFF; forcing OFF");
+                                requestOff("late-on-report");
                             }
+                            return;
+                        }
+                        if (!blinkInProgress && !ringingActive.get()) {
+                            externalTorchOn = true;
                         }
                     }
 
                     @Override
                     public void onTorchModeUnavailable(String cameraId) {
-                        if (!cameraId.equals(cachedCameraId)) return;
+                        String cached = cachedCameraId;
+                        if (cached != null && !cached.equals(cameraId)) return;
                         hardwareTorchOn = false;
-                        if (!sequenceRunning) {
+                        if (!torchOwned.get()) {
                             externalTorchOn = false;
                         }
                     }
@@ -153,6 +190,8 @@ public final class FlashController {
             }
         }
     }
+
+    // ---------------------------------------------------------------- public API
 
     public static BlinkResult triggerBlink(Context context) {
         return triggerBlink(
@@ -172,98 +211,25 @@ public final class FlashController {
         final Context appContext = context.getApplicationContext();
         init(appContext);
 
-        final CameraManager cm = (CameraManager) appContext.getSystemService(Context.CAMERA_SERVICE);
+        final CameraManager cm = cameraManager;
         if (cm == null) return BlinkResult.SKIPPED_NO_FLASH;
-        final String cameraId = resolveFlashCameraId(cm);
-        if (cameraId == null) return BlinkResult.SKIPPED_NO_FLASH;
 
-        // Only skip if the user genuinely had the flashlight ON prior to our blink
-        if (!ignoreExternalTorch && externalTorchOn && !sequenceRunning && !torchSetOnByUs.get()) {
-            Log.d(TAG, "Skipping blink: user flashlight appears to be ON");
-            return BlinkResult.SKIPPED_USER_TORCH_ON;
+        // Never fight the user's own flashlight, but never trust a stale flag either.
+        if (!ignoreExternalTorch && externalTorchOn && !torchOwned.get() && !blinkInProgress) {
+            if (!hardwareTorchOn) {
+                externalTorchOn = false;
+            } else {
+                Log.d(TAG, "Skipping blink: user flashlight appears to be ON");
+                return BlinkResult.SKIPPED_USER_TORCH_ON;
+            }
         }
 
         final int count = Math.max(1, Math.min(5, blinkCount));
         final long onMs = Math.max(60, Math.min(300, durationMs));
-        final long offMs = onMs;
-        final long totalExpectedMs = (count * onMs) + (Math.max(0, count - 1) * offMs);
+        final int token = blinkToken.incrementAndGet();
 
-        final int sequenceId;
-        synchronized (TORCH_LOCK) {
-            sequenceId = activeSequenceId.incrementAndGet();
-            cancelPendingChecks();
-            expectOffUntilElapsed = 0L;
-        }
-
-        // Independent watchdog: guarantees OFF even if worker thread stalls or takes too long
-        pendingWatchdog = watchdogExecutor.schedule(() -> {
-            if (activeSequenceId.get() == sequenceId) {
-                Log.d(TAG, "Watchdog checking torch OFF for sequence " + sequenceId);
-                synchronized (TORCH_LOCK) {
-                    if (activeSequenceId.get() == sequenceId) {
-                        if (torchSetOnByUs.get() || hardwareTorchOn) {
-                            forceTorchOffWithRetry(cm, cameraId, 0);
-                        }
-                        sequenceRunning = false;
-                    }
-                }
-            }
-        }, totalExpectedMs + WATCHDOG_EXTRA_MS, TimeUnit.MILLISECONDS);
-
-        blinkExecutor.execute(() -> {
-            if (activeSequenceId.get() != sequenceId) return;
-
-            PowerManager.WakeLock wakeLock = acquireTimedWakeLock(appContext, totalExpectedMs + 3000L);
-            synchronized (TORCH_LOCK) {
-                if (activeSequenceId.get() != sequenceId) {
-                    releaseWakeLockSafe(wakeLock);
-                    return;
-                }
-                sequenceRunning = true;
-            }
-
-            try {
-                for (int i = 0; i < count; i++) {
-                    boolean turnedOn;
-                    synchronized (TORCH_LOCK) {
-                        if (activeSequenceId.get() != sequenceId) break;
-                        turnedOn = setTorchSafe(cm, cameraId, true);
-                        if (turnedOn) {
-                            torchSetOnByUs.set(true);
-                        }
-                    }
-                    if (!turnedOn) break;
-
-                    sleepInterruptibly(onMs, sequenceId);
-
-                    synchronized (TORCH_LOCK) {
-                        forceTorchOffWithRetry(cm, cameraId, 0);
-                    }
-
-                    if (i < count - 1 && activeSequenceId.get() == sequenceId) {
-                        sleepInterruptibly(offMs, sequenceId);
-                    }
-                }
-            } finally {
-                // Absolute guarantee: always command OFF inside TORCH_LOCK
-                synchronized (TORCH_LOCK) {
-                    forceTorchOffWithRetry(cm, cameraId, 0);
-                    if (activeSequenceId.get() == sequenceId) {
-                        expectOffUntilElapsed = SystemClock.elapsedRealtime() + EXPECT_OFF_GRACE_MS;
-                        scheduleHardwareOffVerification(appContext, cm, cameraId, sequenceId);
-                        watchdogExecutor.schedule(() -> {
-                            synchronized (TORCH_LOCK) {
-                                if (activeSequenceId.get() == sequenceId) {
-                                    sequenceRunning = false;
-                                }
-                            }
-                        }, SETTLE_AFTER_OFF_MS, TimeUnit.MILLISECONDS);
-                    }
-                }
-                releaseWakeLockSafe(wakeLock);
-            }
-        });
-
+        // Nothing blocking happens on the caller's thread (usually the main thread).
+        engineExecutor.execute(() -> runBlink(appContext, cm, count, onMs, token));
         return BlinkResult.STARTED;
     }
 
@@ -296,19 +262,15 @@ public final class FlashController {
                     int onMs = FlashPrefs.getBlinkDurationMs(appContext);
                     long burstMs = (count * (long) onMs) + (Math.max(0, count - 1) * (long) onMs);
 
-                    if (!ringingActive.get() || ringingSessionId.get() != mySession) {
-                        break;
-                    }
+                    if (!ringingActive.get() || ringingSessionId.get() != mySession) break;
                     triggerBlink(appContext, count, onMs, false);
 
-                    if (!sleepWhileRinging(burstMs + RING_GAP_MS, mySession)) {
-                        break;
-                    }
+                    if (!sleepWhileRinging(burstMs + RING_GAP_MS, mySession)) break;
                 }
             } finally {
                 if (ringingSessionId.get() == mySession) {
                     ringingActive.set(false);
-                    forceOffNow(appContext);
+                    stopAndTurnOff(appContext);
                 }
             }
         });
@@ -317,99 +279,239 @@ public final class FlashController {
     public static void stopRingingAndTurnOff(Context context) {
         ringingActive.set(false);
         ringingSessionId.incrementAndGet();
-        forceOffNow(context);
+        stopAndTurnOff(context);
     }
 
+    /** Cancels any blink in flight and forces the flash off. Safe to call from any thread. */
     public static void stopAndTurnOff(Context context) {
-        ringingActive.set(false);
-        ringingSessionId.incrementAndGet();
-        forceOffNow(context);
-    }
-
-    private static void forceOffNow(Context context) {
         final Context appContext = context.getApplicationContext();
-        final int cancelSeqId;
-        synchronized (TORCH_LOCK) {
-            cancelSeqId = activeSequenceId.incrementAndGet();
-            cancelPendingChecks();
-            expectOffUntilElapsed = SystemClock.elapsedRealtime() + EXPECT_OFF_GRACE_MS;
-        }
+        init(appContext);
 
-        final CameraManager cm = (CameraManager) appContext.getSystemService(Context.CAMERA_SERVICE);
+        ringingActive.set(false);
+        final int token = blinkToken.incrementAndGet();
+        final CameraManager cm = cameraManager;
         if (cm == null) return;
-        final String cameraId = resolveFlashCameraId(cm);
-        if (cameraId == null) return;
 
-        final PowerManager.WakeLock wakeLock = acquireTimedWakeLock(appContext, 2000L);
-        watchdogExecutor.execute(() -> {
-            try {
-                synchronized (TORCH_LOCK) {
-                    // Only force OFF if no newer blink started after this stop request
-                    if (activeSequenceId.get() == cancelSeqId) {
-                        forceTorchOffWithRetry(cm, cameraId, 0);
-                        scheduleHardwareOffVerification(appContext, cm, cameraId, cancelSeqId);
-                    }
-                }
-                watchdogExecutor.schedule(() -> {
-                    synchronized (TORCH_LOCK) {
-                        if (activeSequenceId.get() == cancelSeqId) {
-                            sequenceRunning = false;
-                        }
-                    }
-                }, SETTLE_AFTER_OFF_MS, TimeUnit.MILLISECONDS);
-            } finally {
-                releaseWakeLockSafe(wakeLock);
-            }
+        engineExecutor.execute(() -> {
+            // A newer blink started after this stop request owns the torch now.
+            if (blinkInProgress && blinkToken.get() != token) return;
+            forceTorchOff(cm, "stop");
         });
     }
 
     /**
-     * Re-checks TorchCallback hardware state shortly after finishing so even slow/buggy
-     * camera HALs cannot silently leave the LED ON.
+     * User-initiated "turn the flash off now"; also kills a flashlight left on by another app.
+     * Keeps re-asserting until the HAL confirms OFF.
      */
-    private static void scheduleHardwareOffVerification(
-            Context appContext,
-            CameraManager cm,
-            String cameraId,
-            int seqId
-    ) {
-        pendingVerify1 = watchdogExecutor.schedule(() -> {
-            verifyHardwareOff(appContext, cm, cameraId, seqId);
-        }, VERIFY_OFF_FIRST_MS, TimeUnit.MILLISECONDS);
+    public static void forceOffNow(Context context) {
+        final Context appContext = context.getApplicationContext();
+        init(appContext);
 
-        pendingVerify2 = watchdogExecutor.schedule(() -> {
-            verifyHardwareOff(appContext, cm, cameraId, seqId);
-        }, VERIFY_OFF_SECOND_MS, TimeUnit.MILLISECONDS);
+        ringingActive.set(false);
+        ringingSessionId.incrementAndGet();
+        blinkToken.incrementAndGet();
+        final CameraManager cm = cameraManager;
+        if (cm == null) return;
+
+        engineExecutor.execute(() -> {
+            externalTorchOn = false;
+            torchOwned.set(true);
+            torchOnAtElapsed.set(0L);
+            offReassertUntil.set(0L);
+            nextOffAttemptAt.set(0L);
+            offRetryDelayMs.set(OFF_RETRY_MIN_MS);
+            forceTorchOff(cm, "user-force-off");
+        });
     }
 
-    private static void verifyHardwareOff(
-            Context appContext,
-            CameraManager cm,
-            String cameraId,
-            int seqId
-    ) {
-        synchronized (TORCH_LOCK) {
-            if (activeSequenceId.get() != seqId || ringingActive.get()) return;
-            if (hardwareTorchOn || torchSetOnByUs.get()) {
-                Log.w(TAG, "Hardware verification found flash still ON; forcing OFF");
-                PowerManager.WakeLock wl = acquireTimedWakeLock(appContext, 1500L);
-                try {
-                    forceTorchOffWithRetry(cm, cameraId, 0);
-                } finally {
-                    releaseWakeLockSafe(wl);
-                }
-            }
+    /**
+     * Used when the listener service is going away. Waits briefly so the OFF command really
+     * reaches the camera service before the process can be killed.
+     */
+    public static void shutdownBlocking(Context context, long maxWaitMs) {
+        final Context appContext = context.getApplicationContext();
+        init(appContext);
+
+        ringingActive.set(false);
+        ringingSessionId.incrementAndGet();
+        blinkToken.incrementAndGet();
+        final CameraManager cm = cameraManager;
+        if (cm == null) return;
+
+        try {
+            Future<?> future = engineExecutor.submit(() -> forceTorchOff(cm, "shutdown"));
+            future.get(Math.max(0L, maxWaitMs), TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            Log.w(TAG, "Could not finish shutdown torch-off in time", e);
         }
     }
 
-    private static void cancelPendingChecks() {
-        ScheduledFuture<?> w = pendingWatchdog;
-        if (w != null) w.cancel(false);
-        ScheduledFuture<?> v1 = pendingVerify1;
-        if (v1 != null) v1.cancel(false);
-        ScheduledFuture<?> v2 = pendingVerify2;
-        if (v2 != null) v2.cancel(false);
+    // ---------------------------------------------------------------- blink engine
+
+    private static void runBlink(Context appContext, CameraManager cm, int count, long onMs, int token) {
+        if (blinkToken.get() != token) return;
+
+        final String cameraId = resolveFlashCameraId(cm);
+        if (cameraId == null) return;
+
+        final long totalMs = (count * onMs) + (Math.max(0, count - 1) * onMs);
+        final PowerManager.WakeLock wakeLock = acquireTimedWakeLock(appContext, totalMs + 4000L);
+
+        blinkInProgress = true;
+        try {
+            for (int i = 0; i < count; i++) {
+                if (blinkToken.get() != token) break;
+                if (!turnTorchOn(cm, cameraId)) break;
+
+                sleepInterruptibly(onMs, token);
+
+                forceTorchOff(cm, "pulse-end");
+
+                if (i < count - 1) {
+                    if (blinkToken.get() != token) break;
+                    sleepInterruptibly(onMs, token);
+                }
+            }
+        } finally {
+            blinkInProgress = false;
+            // Absolute guarantee: never leave this method with the LED in our ON state.
+            forceTorchOff(cm, "blink-end");
+            releaseWakeLockSafe(wakeLock);
+        }
     }
+
+    private static boolean turnTorchOn(CameraManager cm, String cameraId) {
+        if (!setTorchSafe(cm, cameraId, true)) return false;
+        long now = SystemClock.elapsedRealtime();
+        lastOnCommandAt.set(now);
+        torchOwned.set(true);
+        torchOnAtElapsed.set(now);
+        offReassertUntil.set(0L);
+        nextOffAttemptAt.set(0L);
+        offRetryDelayMs.set(OFF_RETRY_MIN_MS);
+        return true;
+    }
+
+    /**
+     * Sends one OFF command. Ownership is only released once the HAL confirms OFF (or the HAL
+     * proves it is not reporting at all), so a failed command always leaves the safety thread
+     * responsible for retrying.
+     */
+    private static boolean forceTorchOff(CameraManager cm, String reason) {
+        long now = SystemClock.elapsedRealtime();
+        if (offLeaseUntil.get() > now) return false;
+        offLeaseUntil.set(now + OFF_LEASE_MS);
+        try {
+            String idToUse = cachedCameraId;
+            if (idToUse == null) idToUse = resolveFlashCameraId(cm);
+            if (idToUse == null) {
+                resetOwnership();
+                return false;
+            }
+
+            lastOffCommandAt.set(SystemClock.elapsedRealtime());
+
+            if (!setTorchSafe(cm, idToUse, false)) {
+                // Camera busy / HAL error: stay the owner and let the safety thread retry.
+                long delay = offRetryDelayMs.get();
+                nextOffAttemptAt.set(SystemClock.elapsedRealtime() + delay);
+                offRetryDelayMs.set(Math.min(OFF_RETRY_MAX_MS, delay * 2));
+                Log.w(TAG, "Torch OFF failed (" + reason + "); retrying in " + delay + "ms");
+                return false;
+            }
+            offRetryDelayMs.set(OFF_RETRY_MIN_MS);
+            nextOffAttemptAt.set(0L);
+
+            if (!hardwareTorchOn) {
+                resetOwnership();
+                return true;
+            }
+
+            // The command was accepted but the HAL has not reported OFF yet.
+            long now2 = SystemClock.elapsedRealtime();
+            long windowEnd = offReassertUntil.get();
+            if (windowEnd == 0L) {
+                windowEnd = now2 + OFF_REASSERT_WINDOW_MS;
+                offReassertUntil.set(windowEnd);
+            }
+            if (now2 < windowEnd) {
+                // Keep ownership and re-assert at the slow cadence.
+                offRetryDelayMs.set(OFF_RETRY_MAX_MS);
+                nextOffAttemptAt.set(now2 + OFF_RETRY_MAX_MS);
+                return true;
+            }
+
+            // The HAL has claimed ON for a full minute of accepted OFF commands: distrust it
+            // instead of spinning forever. The next real ON report re-arms everything.
+            Log.w(TAG, "HAL kept reporting torch ON for " + (OFF_REASSERT_WINDOW_MS / 1000)
+                    + "s of accepted OFF commands; treating the LED as off");
+            hardwareTorchOn = false;
+            resetOwnership();
+            return true;
+        } finally {
+            offLeaseUntil.set(0L);
+        }
+    }
+
+    private static void resetOwnership() {
+        torchOwned.set(false);
+        torchOnAtElapsed.set(0L);
+        offReassertUntil.set(0L);
+        offRetryDelayMs.set(OFF_RETRY_MIN_MS);
+        nextOffAttemptAt.set(0L);
+    }
+
+    private static void requestOff(final String reason) {
+        final CameraManager cm = cameraManager;
+        if (cm == null) return;
+        engineExecutor.execute(() -> forceTorchOff(cm, reason));
+    }
+
+    // ---------------------------------------------------------------- safety net
+
+    private static void startSafetyTicker() {
+        if (!safetyStarted.compareAndSet(false, true)) return;
+        try {
+            safetyExecutor.scheduleWithFixedDelay(() -> {
+                try {
+                    safetyTick();
+                } catch (Throwable t) {
+                    Log.w(TAG, "Safety tick failed", t);
+                }
+            }, SAFETY_TICK_MS, SAFETY_TICK_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            Log.w(TAG, "Could not start safety ticker", e);
+            safetyStarted.set(false);
+        }
+    }
+
+    /**
+     * Runs on its own thread, independent of the blink worker, so a stalled or dead worker
+     * cannot leave the LED on.
+     */
+    private static void safetyTick() {
+        final CameraManager cm = cameraManager;
+        if (cm == null) return;
+        if (!torchOwned.get()) return;
+
+        final long now = SystemClock.elapsedRealtime();
+
+        long onAt = torchOnAtElapsed.get();
+        if (onAt > 0L && now - onAt > MAX_PULSE_ON_MS) {
+            Log.w(TAG, "Torch on longer than " + MAX_PULSE_ON_MS + "ms; forcing OFF");
+            if (now >= nextOffAttemptAt.get()) {
+                forceTorchOff(cm, "max-on-time");
+            }
+            return;
+        }
+
+        boolean idle = !blinkInProgress && !ringingActive.get();
+        if (idle && hardwareTorchOn && now >= nextOffAttemptAt.get()) {
+            forceTorchOff(cm, "hardware-on-while-idle");
+        }
+    }
+
+    // ---------------------------------------------------------------- helpers
 
     private static PowerManager.WakeLock acquireTimedWakeLock(Context appContext, long timeoutMs) {
         try {
@@ -457,25 +559,47 @@ public final class FlashController {
         return ringingActive.get() && ringingSessionId.get() == mySession;
     }
 
-    @SuppressWarnings("deprecation")
+    /**
+     * True while a SIM call is still ringing. AudioManager's ring mode is checked first
+     * because it needs no permission; TelephonyManager is only a fallback. Returns false when
+     * nothing proves the call is still ringing, so a missed or late IDLE broadcast can no
+     * longer keep the flash blinking for the whole safety timeout.
+     */
     private static boolean isDeviceStillRinging(Context context) {
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) {
+            int mode;
+            try {
+                mode = am.getMode();
+            } catch (Exception e) {
+                mode = AudioManager.MODE_NORMAL;
+            }
+            if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION) {
+                return false; // answered
+            }
+            if (mode == AudioManager.MODE_RINGTONE) {
+                return true; // still ringing
+            }
+        }
+
         if (context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)
                 != PackageManager.PERMISSION_GRANTED) {
-            return true;
+            return false;
         }
         try {
             TelephonyManager tm = (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
-            return tm == null || tm.getCallState() == TelephonyManager.CALL_STATE_RINGING;
+            if (tm == null) return false;
+            return tm.getCallState() == TelephonyManager.CALL_STATE_RINGING;
         } catch (Exception e) {
             Log.w(TAG, "Unable to verify call state", e);
-            return true;
+            return false;
         }
     }
 
-    private static void sleepInterruptibly(long durationMs, int sequenceId) {
+    private static void sleepInterruptibly(long durationMs, int token) {
         final long stepMs = 20L;
         long elapsed = 0L;
-        while (elapsed < durationMs && activeSequenceId.get() == sequenceId) {
+        while (elapsed < durationMs && blinkToken.get() == token) {
             long remaining = durationMs - elapsed;
             try {
                 Thread.sleep(Math.min(stepMs, remaining));
@@ -504,45 +628,6 @@ public final class FlashController {
         } catch (Exception e) {
             Log.w(TAG, "Unexpected error setting torch=" + enabled, e);
             return false;
-        }
-    }
-
-    private static void forceTorchOffWithRetry(CameraManager cm, String cameraId, int attempt) {
-        String idToUse = cameraId;
-        if (idToUse == null) {
-            idToUse = resolveFlashCameraId(cm);
-        }
-        if (idToUse == null) {
-            torchSetOnByUs.set(false);
-            return;
-        }
-
-        boolean ok = setTorchSafe(cm, idToUse, false);
-        if (ok) {
-            if (!hardwareTorchOn) {
-                torchSetOnByUs.set(false);
-            }
-            return;
-        }
-
-        if (attempt < MAX_OFF_RETRIES) {
-            final int nextAttempt = attempt + 1;
-            final int retrySeq = activeSequenceId.get();
-            final String resolvedNext = resolveFlashCameraId(cm);
-            watchdogExecutor.schedule(
-                    () -> {
-                        synchronized (TORCH_LOCK) {
-                            if (activeSequenceId.get() == retrySeq) {
-                                forceTorchOffWithRetry(cm, resolvedNext, nextAttempt);
-                            }
-                        }
-                    },
-                    OFF_RETRY_DELAY_MS,
-                    TimeUnit.MILLISECONDS
-            );
-        } else {
-            // Leave expectOffUntilElapsed active so TorchCallback can still kill it if HAL wakes up
-            torchSetOnByUs.set(false);
         }
     }
 
