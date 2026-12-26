@@ -13,6 +13,14 @@
     <!-- Timed wake lock keeps CPU awake only during the short blink so flash ALWAYS turns off -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Keeps the listener alive as a foreground service so a killed process cannot leave the torch on -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Fallback torch-off through the legacy camera API when camera2 cannot switch the LED off -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
     <!-- Allows one-tap button to exempt app from aggressive battery killing -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
@@ -51,10 +59,14 @@
             android:name=".FlashNotificationService"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:foregroundServiceType="specialUse"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the notification flash listener alive so the camera torch can always be switched back off" />
         </service>
 
         <receiver

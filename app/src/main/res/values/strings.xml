@@ -45,6 +45,7 @@
 
     <string name="toast_no_flash">الموبايل ده مفيهوش فلاش متاح</string>
     <string name="toast_torch_busy">اقفل كشاف الموبايل الأول وجرب تاني</string>
+    <string name="toast_silent_mode">الموبايل في وضع الصامت، الفلاش متوقف</string>
     <string name="toast_test_done">تم تشغيل رعشتين وإطفاء الفلاش تلقائياً</string>
     <string name="toast_forced_off">تم إرسال أمر إطفاء الفلاش</string>
     <string name="toast_battery_ok">التطبيق مستثنى بالفعل من توفير البطارية</string>

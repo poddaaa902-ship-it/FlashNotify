@@ -29,6 +29,7 @@ import java.util.Locale;
 public class MainActivity extends Activity {
 
     private static final int REQ_PHONE_STATE = 101;
+    private static final int REQ_CAMERA = 102;
 
     private Switch switchMaster;
     private TextView tvMasterStatus;
@@ -101,7 +102,26 @@ public class MainActivity extends Activity {
         FlashController.init(getApplicationContext());
         bindInitialState();
         bindListeners();
+        requestCameraPermissionOnce();
         AppUpdater.checkForUpdates(this, false, msg -> tvUpdateStatus.setText(msg));
+    }
+
+    /**
+     * Optional: lets the controller fall back to the legacy camera API when the camera2 torch
+     * call is accepted but the LED stays lit. Everything keeps working if it is denied.
+     */
+    private void requestCameraPermissionOnce() {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            if (getPreferences(MODE_PRIVATE).getBoolean("camera_perm_asked", false)) return;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("camera_perm_asked", true).apply();
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+        } catch (Exception ignored) {
+            // never block the UI for an optional permission
+        }
     }
 
     @Override
@@ -173,7 +193,7 @@ public class MainActivity extends Activity {
         updateBlinkCountLabels(count);
 
         int speed = FlashPrefs.getBlinkDurationMs(this);
-        seekBlinkSpeed.setProgress((speed - 60) / 10);
+        seekBlinkSpeed.setProgress((speed - 30) / 10);
         updateBlinkSpeedLabel(speed);
 
         int cooldown = FlashPrefs.getCooldownMs(this);
@@ -212,11 +232,14 @@ public class MainActivity extends Activity {
                 case SKIPPED_USER_TORCH_ON:
                     Toast.makeText(this, R.string.toast_torch_busy, Toast.LENGTH_SHORT).show();
                     break;
+                case SKIPPED_SILENT:
+                    Toast.makeText(this, R.string.toast_silent_mode, Toast.LENGTH_SHORT).show();
+                    break;
             }
         });
 
         btnForceOff.setOnClickListener(v -> {
-            FlashController.stopAndTurnOff(getApplicationContext());
+            FlashController.forceOffNow(getApplicationContext());
             Toast.makeText(this, R.string.toast_forced_off, Toast.LENGTH_SHORT).show();
         });
 
@@ -241,7 +264,7 @@ public class MainActivity extends Activity {
         seekBlinkSpeed.setOnSeekBarChangeListener(new SimpleSeekListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                int ms = 60 + (progress * 10);
+                int ms = 30 + (progress * 10);
                 updateBlinkSpeedLabel(ms);
                 if (fromUser) {
                     FlashPrefs.setBlinkDurationMs(MainActivity.this, ms);
