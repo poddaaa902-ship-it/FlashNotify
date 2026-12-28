@@ -54,6 +54,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Keeps the process out of the frozen bucket while the screen is off, so the
+             notification listener runs the moment a notification arrives -->
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the notification flash listener running while the screen is off so the flash fires on time" />
+        </service>
+
         <!-- Listens to ALL notifications across the device -->
         <service
             android:name=".FlashNotificationService"
