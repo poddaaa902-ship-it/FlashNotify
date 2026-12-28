@@ -29,6 +29,8 @@
     <string name="label_blink_count">عدد الرعشات</string>
     <string name="label_blink_speed">مدة الرعشة</string>
     <string name="label_cooldown">الفاصل بين الإشعارات</string>
+    <string name="label_off_confirm">التأكد إن الفلاش طفي</string>
+    <string name="off_confirm_hint">بعد كام ثانية من آخر إشعار يبعت التطبيق أمر إطفاء نهائي ويتأكد إن الفلاش طفي فعلاً، ويفضل يعيده كل ٣ ثواني لحد ما الهاردوير يأكد إنه طافي. ولو الرعشات لسه شغالة بيستنى تخلص الأول.</string>
 
     <string name="section_smart">خيارات ذكية</string>
     <string name="opt_call_flash_title">فلاش عند رنين المكالمات</string>
