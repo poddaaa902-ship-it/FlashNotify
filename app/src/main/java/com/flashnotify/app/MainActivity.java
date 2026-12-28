@@ -55,6 +55,8 @@ public class MainActivity extends Activity {
     private TextView tvBlinkSpeedVal;
     private SeekBar seekCooldown;
     private TextView tvCooldownVal;
+    private SeekBar seekOffConfirm;
+    private TextView tvOffConfirmVal;
 
     private Switch switchCallFlash;
     private Switch switchIgnoreOngoing;
@@ -167,6 +169,8 @@ public class MainActivity extends Activity {
         tvBlinkSpeedVal = findViewById(R.id.tvBlinkSpeedVal);
         seekCooldown = findViewById(R.id.seekCooldown);
         tvCooldownVal = findViewById(R.id.tvCooldownVal);
+        seekOffConfirm = findViewById(R.id.seekOffConfirm);
+        tvOffConfirmVal = findViewById(R.id.tvOffConfirmVal);
 
         switchCallFlash = findViewById(R.id.switchCallFlash);
         switchIgnoreOngoing = findViewById(R.id.switchIgnoreOngoing);
@@ -199,6 +203,10 @@ public class MainActivity extends Activity {
         int cooldown = FlashPrefs.getCooldownMs(this);
         seekCooldown.setProgress((cooldown - 500) / 500);
         updateCooldownLabel(cooldown);
+
+        int offConfirm = FlashPrefs.getOffConfirmSeconds(this);
+        seekOffConfirm.setProgress(offConfirm - FlashPrefs.MIN_OFF_CONFIRM_SECONDS);
+        updateOffConfirmLabel(offConfirm);
 
         switchCallFlash.setChecked(FlashPrefs.isCallFlashEnabled(this));
         switchIgnoreOngoing.setChecked(FlashPrefs.shouldIgnoreOngoing(this));
@@ -283,6 +291,18 @@ public class MainActivity extends Activity {
             }
         });
 
+        seekOffConfirm.setOnSeekBarChangeListener(new SimpleSeekListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                int seconds = FlashPrefs.MIN_OFF_CONFIRM_SECONDS + progress;
+                updateOffConfirmLabel(seconds);
+                if (fromUser) {
+                    FlashPrefs.setOffConfirmSeconds(MainActivity.this, seconds);
+                    FlashController.onOffConfirmDelayChanged(getApplicationContext());
+                }
+            }
+        });
+
         switchCallFlash.setOnCheckedChangeListener((btn, checked) -> {
             FlashPrefs.setCallFlashEnabled(this, checked);
             if (!checked) {
@@ -333,6 +353,18 @@ public class MainActivity extends Activity {
                 ? ((int) seconds) + " ثانية"
                 : String.format(Locale.US, "%.1f ثانية", seconds);
         tvCooldownVal.setText(text);
+    }
+
+    private void updateOffConfirmLabel(int seconds) {
+        String text;
+        if (seconds == 1) {
+            text = "ثانية واحدة";
+        } else if (seconds == 2) {
+            text = "ثانيتين";
+        } else {
+            text = seconds + " ثواني";
+        }
+        tvOffConfirmVal.setText(text);
     }
 
     private void refreshPermissionStatuses() {
