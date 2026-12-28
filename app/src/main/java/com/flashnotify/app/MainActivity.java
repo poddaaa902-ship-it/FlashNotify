@@ -3,6 +3,7 @@ package com.flashnotify.app;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -44,6 +45,7 @@ public class MainActivity extends Activity {
     private ImageView ivBatteryStatus;
     private TextView tvBatteryStatus;
     private Button btnExemptBattery;
+    private Button btnOemHelp;
 
     private ImageView ivPhoneStatus;
     private TextView tvPhoneStatus;
@@ -102,9 +104,12 @@ public class MainActivity extends Activity {
 
         bindViews();
         FlashController.init(getApplicationContext());
+        // Keeps the process out of the frozen bucket so the listener fires while the screen is off.
+        KeepAliveService.start(this);
         bindInitialState();
         bindListeners();
         requestCameraPermissionOnce();
+        maybeShowBackgroundHelp();
         AppUpdater.checkForUpdates(this, false, msg -> tvUpdateStatus.setText(msg));
     }
 
@@ -158,6 +163,7 @@ public class MainActivity extends Activity {
         ivBatteryStatus = findViewById(R.id.ivBatteryStatus);
         tvBatteryStatus = findViewById(R.id.tvBatteryStatus);
         btnExemptBattery = findViewById(R.id.btnExemptBattery);
+        btnOemHelp = findViewById(R.id.btnOemHelp);
 
         ivPhoneStatus = findViewById(R.id.ivPhoneStatus);
         tvPhoneStatus = findViewById(R.id.tvPhoneStatus);
@@ -253,6 +259,7 @@ public class MainActivity extends Activity {
 
         btnGrantNotif.setOnClickListener(v -> openNotificationAccessSettings());
         btnExemptBattery.setOnClickListener(v -> requestBatteryExemption());
+        btnOemHelp.setOnClickListener(v -> showOemHelp());
         btnGrantPhone.setOnClickListener(v -> requestPhonePermission());
         btnCheckUpdates.setOnClickListener(v ->
                 AppUpdater.checkForUpdates(this, true, msg -> tvUpdateStatus.setText(msg))
@@ -365,6 +372,82 @@ public class MainActivity extends Activity {
             text = seconds + " ثواني";
         }
         tvOffConfirmVal.setText(text);
+    }
+
+    /**
+     * One-time explanation of why the app has to be exempt from battery optimisation: without it
+     * the system freezes the process with the screen off and the flash arrives late or not at all.
+     */
+    private void maybeShowBackgroundHelp() {
+        try {
+            if (isIgnoringBatteryOptimizations()) return;
+            if (getPreferences(MODE_PRIVATE).getBoolean("bg_help_shown", false)) return;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("bg_help_shown", true).apply();
+        } catch (Exception ignored) {
+            return;
+        }
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.bg_help_title)
+                    .setMessage(R.string.bg_help_body)
+                    .setPositiveButton(R.string.bg_help_exempt, (d, w) -> requestBatteryExemption())
+                    .setNeutralButton(R.string.bg_help_oem, (d, w) -> showOemHelp())
+                    .setNegativeButton(R.string.bg_help_ok, null)
+                    .show();
+        } catch (Exception ignored) {
+            // never block the screen for a dialog
+        }
+    }
+
+    private void showOemHelp() {
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.oem_help_title)
+                    .setMessage(R.string.oem_help_body)
+                    .setPositiveButton(R.string.oem_help_open, (d, w) -> openOemAutostart())
+                    .setNegativeButton(R.string.oem_help_close, null)
+                    .show();
+        } catch (Exception ignored) {
+            // ignore
+        }
+    }
+
+    /**
+     * OEM autostart screens are not part of the public API, so try the known ones in order and
+     * fall back to the app's own settings page.
+     */
+    private void openOemAutostart() {
+        String[][] candidates = {
+                {"com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"},
+                {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
+                {"com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"},
+                {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"},
+                {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"},
+                {"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+                {"com.transsion.phonemaster", "com.cyin.himgr.autostart.AutoStartActivity"},
+                {"com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity"}
+        };
+        for (String[] candidate : candidates) {
+            try {
+                Intent intent = new Intent();
+                intent.setClassName(candidate[0], candidate[1]);
+                startActivity(intent);
+                return;
+            } catch (Exception ignored) {
+                // not this one
+            }
+        }
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Exception ignored) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (Exception ignored2) {
+                // give up quietly
+            }
+        }
     }
 
     private void refreshPermissionStatuses() {
