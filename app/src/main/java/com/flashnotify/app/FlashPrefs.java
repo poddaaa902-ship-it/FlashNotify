@@ -22,10 +22,19 @@ public final class FlashPrefs {
     public static final String KEY_LAST_TIME = "last_time";
     public static final String KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms";
     public static final String KEY_TORCH_ON_MARK_MS = "torch_on_mark_ms";
+    public static final String KEY_OFF_CONFIRM_SECONDS = "off_confirm_seconds";
 
     public static final int DEFAULT_BLINK_COUNT = 2;
     public static final int DEFAULT_BLINK_DURATION_MS = 110;
     public static final int DEFAULT_COOLDOWN_MS = 1000;
+    /**
+     * How many seconds after the last notification the app sends its unconditional final OFF
+     * and keeps confirming the flash is really off. The old fixed value was 3 seconds; the
+     * default is one second less, and the user can pick anything from 1 to 10.
+     */
+    public static final int DEFAULT_OFF_CONFIRM_SECONDS = 2;
+    public static final int MIN_OFF_CONFIRM_SECONDS = 1;
+    public static final int MAX_OFF_CONFIRM_SECONDS = 10;
 
     private FlashPrefs() {}
 
@@ -67,6 +76,28 @@ public final class FlashPrefs {
 
     public static void setCooldownMs(Context context, int cooldownMs) {
         prefs(context).edit().putInt(KEY_COOLDOWN_MS, clamp(cooldownMs, 500, 5000)).apply();
+    }
+
+    public static int getOffConfirmSeconds(Context context) {
+        return clamp(
+                prefs(context).getInt(KEY_OFF_CONFIRM_SECONDS, DEFAULT_OFF_CONFIRM_SECONDS),
+                MIN_OFF_CONFIRM_SECONDS,
+                MAX_OFF_CONFIRM_SECONDS
+        );
+    }
+
+    public static void setOffConfirmSeconds(Context context, int seconds) {
+        prefs(context).edit()
+                .putInt(
+                        KEY_OFF_CONFIRM_SECONDS,
+                        clamp(seconds, MIN_OFF_CONFIRM_SECONDS, MAX_OFF_CONFIRM_SECONDS)
+                )
+                .apply();
+    }
+
+    /** Delay before the unconditional final OFF that confirms the flash is off. */
+    public static long getOffConfirmDelayMs(Context context) {
+        return getOffConfirmSeconds(context) * 1000L;
     }
 
     public static boolean shouldIgnoreOngoing(Context context) {
