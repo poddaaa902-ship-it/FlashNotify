@@ -96,7 +96,11 @@ public final class FlashController {
      * Set FINAL_OFF_ENABLED to false to switch the whole thing off.
      */
     private static final boolean FINAL_OFF_ENABLED = true;
-    private static final long FINAL_OFF_DELAY_MS = 3000L;
+    /**
+     * Fallback delay only. The real delay comes from the user's "confirm the flash is off"
+     * setting: {@link FlashPrefs#getOffConfirmDelayMs} (1..10 seconds, default 2).
+     */
+    private static final long FINAL_OFF_DELAY_MS = 2000L;
     private static final long FINAL_OFF_RETRY_MS = 3000L;
     /** Stop repeating after this long, so a lying HAL cannot keep us busy forever. */
     private static final long FINAL_OFF_MAX_WINDOW_MS = 120_000L;
@@ -657,6 +661,32 @@ public final class FlashController {
     }
 
     /**
+     * The user's "confirm the flash is off" delay in milliseconds, read fresh from the setting
+     * every time the timer is armed so a change applies without restarting the app. It is never
+     * earlier than the blink sequence it guards: a 1-second setting must not cut five pulses short.
+     */
+    private static long finalOffDelayMs() {
+        Context ctx = appContext;
+        if (ctx == null) return FINAL_OFF_DELAY_MS;
+        long delay = FlashPrefs.getOffConfirmDelayMs(ctx);
+        int count = FlashPrefs.getBlinkCount(ctx);
+        long onMs = Math.max(MIN_ON_MS, Math.min(300L, FlashPrefs.getBlinkDurationMs(ctx)));
+        long sequenceMs = (count * onMs) + (Math.max(0, count - 1) * onMs);
+        return Math.max(delay, sequenceMs + 500L);
+    }
+
+    /**
+     * Re-arms a final OFF that has not fired yet after the user changes the delay, so the new
+     * value applies to the notification that is still pending instead of the next one.
+     */
+    public static void onOffConfirmDelayChanged(Context context) {
+        appContext = context.getApplicationContext();
+        java.util.concurrent.ScheduledFuture<?> pending = pendingFinalOff;
+        if (pending == null || pending.isDone() || pending.isCancelled()) return;
+        scheduleFinalOff();
+    }
+
+    /**
      * Arms (or re-arms) the unconditional final OFF. Re-arming on every blink means a ringing
      * call keeps flashing and the OFF only lands once the blinks stop.
      */
@@ -671,7 +701,7 @@ public final class FlashController {
             final long startedAt = SystemClock.elapsedRealtime();
             pendingFinalOff = finalOffExecutor.schedule(
                     () -> runFinalOff(generation, startedAt),
-                    FINAL_OFF_DELAY_MS,
+                    finalOffDelayMs(),
                     TimeUnit.MILLISECONDS
             );
         } catch (Exception e) {
