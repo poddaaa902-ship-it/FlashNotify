@@ -1,7 +1,6 @@
 package com.flashnotify.app;
 
 import android.app.Notification;
-import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -11,6 +10,7 @@ import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
@@ -34,10 +34,6 @@ public class FlashNotificationService extends NotificationListenerService {
     private static volatile long lastBlinkElapsedMs = 0L;
     private static final SimpleDateFormat TIME_FORMAT =
             new SimpleDateFormat("hh:mm a", new Locale("ar"));
-
-    /** Keeps the process alive so a killed listener cannot leave the torch without an owner. */
-    private static final int FOREGROUND_ID = 4301;
-    private static final String FOREGROUND_CHANNEL = "flashnotify_background";
 
     /**
      * Rebind retries run here rather than on a Handler: a service that is being torn down can
@@ -77,7 +73,11 @@ public class FlashNotificationService extends NotificationListenerService {
     public void onListenerConnected() {
         super.onListenerConnected();
         FlashController.init(getApplicationContext());
-        startForegroundSafely();
+        // KeepAliveService is the single foreground service of the app. If the platform refuses
+        // to start it, run this listener in the foreground itself instead.
+        if (!KeepAliveService.start(this)) {
+            startForegroundSafely();
+        }
         registerRingerModeReceiver();
         Log.d(TAG, "Notification listener connected");
     }
@@ -136,37 +136,21 @@ public class FlashNotificationService extends NotificationListenerService {
     }
 
     /**
-     * Promotes the listener to a foreground service so aggressive battery managers cannot
-     * kill the process while the torch is ours. Best effort: if the platform refuses, the
-     * listener keeps working exactly as before.
+     * Fallback only: if the platform refuses to start {@link KeepAliveService}, run this listener
+     * in the foreground itself so the process is still kept out of the frozen bucket.
      */
     private void startForegroundSafely() {
         try {
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                NotificationChannel channel = new NotificationChannel(
-                        FOREGROUND_CHANNEL,
-                        "خدمة الفلاش",
-                        NotificationManager.IMPORTANCE_MIN
+            Notification notification = KeepAliveService.buildNotification(this);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                        KeepAliveService.NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 );
-                channel.setShowBadge(false);
-                channel.setDescription("تبقى شغالة عشان الفلاش يطفي صح");
-                nm.createNotificationChannel(channel);
+            } else {
+                startForeground(KeepAliveService.NOTIFICATION_ID, notification);
             }
-
-            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? new Notification.Builder(this, FOREGROUND_CHANNEL)
-                    : new Notification.Builder(this);
-
-            Notification notification = builder
-                    .setContentTitle(getString(R.string.app_name) + " شغال")
-                    .setContentText("التطبيق شغال في الخلفية عشان يطفي الفلاش صح")
-                    .setSmallIcon(R.drawable.ic_flash_bolt)
-                    .setOngoing(true)
-                    .setPriority(Notification.PRIORITY_MIN)
-                    .build();
-
-            startForeground(FOREGROUND_ID, notification);
         } catch (Throwable t) {
             Log.w(TAG, "Could not run as a foreground service", t);
         }
