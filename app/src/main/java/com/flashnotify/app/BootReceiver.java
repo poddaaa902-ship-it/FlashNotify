@@ -14,6 +14,9 @@ public class BootReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+            // A foreground service is allowed to start from BOOT_COMPLETED, and this is the only
+            // moment where the process is guaranteed to be started before the first notification.
+            KeepAliveService.start(context);
             FlashNotificationService.requestRebindIfPossible(context);
         }
     }
