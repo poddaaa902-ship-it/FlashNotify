@@ -441,7 +441,10 @@ public final class FlashController {
         if (cameraId == null) return;
 
         final long totalMs = (count * onMs) + (Math.max(0, count - 1) * offMs);
-        final PowerManager.WakeLock wakeLock = acquireTimedWakeLock(appContext, totalMs + 4000L);
+        // The CPU has to stay awake until the confirm timer has run too: the user can set it up to
+        // 10 seconds, and a sleeping CPU is what made the final OFF land late with the screen off.
+        final long holdMs = Math.max(totalMs, finalOffDelayMs()) + 5000L;
+        final PowerManager.WakeLock wakeLock = acquireTimedWakeLock(appContext, holdMs);
 
         blinkInProgress = true;
         try {
@@ -465,6 +468,25 @@ public final class FlashController {
             blinkInProgress = false;
             // Absolute guarantee: never leave this method with the LED in our ON state.
             forceTorchOff(cm, "blink-end");
+            // Keep the CPU awake until the final OFF has had its chance to run, then let go.
+            releaseWakeLockLater(wakeLock, finalOffDelayMs() + 1500L);
+        }
+    }
+
+    /**
+     * Releases the blink wake lock after the confirm timer has run. Releasing it with the blink
+     * would let the device sleep before the final OFF, and a sleeping CPU postpones that timer
+     * for as long as the screen stays off. The acquire timeout stays the hard stop.
+     */
+    private static void releaseWakeLockLater(PowerManager.WakeLock wakeLock, long delayMs) {
+        if (wakeLock == null) return;
+        try {
+            safetyExecutor.schedule(
+                    () -> releaseWakeLockSafe(wakeLock),
+                    Math.max(0L, delayMs),
+                    TimeUnit.MILLISECONDS
+            );
+        } catch (Exception e) {
             releaseWakeLockSafe(wakeLock);
         }
     }
