@@ -12,7 +12,17 @@
 
     <string name="perm_battery_title">العمل في الخلفية (البطارية)</string>
     <string name="perm_battery_ok">مستثنى — مش هيتقفل لوحده</string>
-    <string name="perm_battery_missing">يفضّل استثناؤه عشان يفضل شغال</string>
+    <string name="perm_battery_missing">مش مستثنى — الفلاش بيتأخر أو مش بيشتغل والشاشة مقفولة</string>
+    <string name="btn_oem_help">إعدادات إضافية للخلفية (شاومي / سامسونج / أوبو)</string>
+    <string name="bg_help_title">عشان الفلاش يشتغل والشاشة مقفولة</string>
+    <string name="bg_help_body">لما الشاشة تقفل، أندرويد بيجمّد التطبيقات اللي في الخلفية، فالإشعار بيوصل متأخر أو مابيوصلش غير لما تفتح الموبايل.\n\nافتح استثناء البطارية للتطبيق ده مرة واحدة، وبعد كده الفلاش هيشتغل في وقته والشاشة مقفولة.</string>
+    <string name="bg_help_exempt">استثناء من توفير البطارية</string>
+    <string name="bg_help_oem">إعدادات الشركة</string>
+    <string name="bg_help_ok">تمام</string>
+    <string name="oem_help_title">خطوات إضافية على بعض الموبايلات</string>
+    <string name="oem_help_body">بعض الشركات (شاومي، أوبو، فيفو، هواوي، سامسونج) بتقفل تطبيقات الخلفية لوحدها. افتح إعدادات الشركة وخلي Flash Alerts مسموح:\n\n• شاومي: الإعدادات ← التطبيقات ← إدارة التطبيقات ← Flash Alerts ← بدء التشغيل التلقائي ← فعّله، وبعدين البطارية ← بدون قيود.\n• سامسونج: الإعدادات ← العناية بالبطارية ← الحدود ← التطبيقات النايمة ← شيل Flash Alerts من القائمة.\n• أوبو / فيفو: الإعدادات ← البطارية ← تشغيل التطبيقات في الخلفية ← اسمح لـ Flash Alerts.\n• هواوي: الإعدادات ← البطارية ← تشغيل التطبيقات ← Flash Alerts ← إدارة يدوية، وكل الخيارات على «مسموح».</string>
+    <string name="oem_help_open">افتح إعدادات الشركة</string>
+    <string name="oem_help_close">قفل</string>
     <string name="btn_exempt_battery">استثناء</string>
     <string name="perm_phone_title">إذن المكالمات الواردة</string>
     <string name="perm_phone_ok">مفعّل — يشتغل طول ما الموبايل بيرن</string>
